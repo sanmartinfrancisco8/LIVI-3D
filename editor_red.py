@@ -21,7 +21,7 @@ def diagrama(m):
 
 def mostrar():
     st.header('Modelador de redes industriales')
-    st.caption('v0.3.4 · decisiones condicionadas e indicadores personalizados')
+    st.caption('v0.3.5 · almacenamiento temporal y contadores')
     if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
     def guardar(m):
         st.session_state.red=m; st.session_state.red_rev+=1
@@ -65,8 +65,8 @@ def mostrar():
             t=st.selectbox('Tipo de nuevo componente',TIPOS,key='red_tipo')
             if st.button('Añadir componente',disabled=len(m['nodos'])>=40):
                 ident=uuid.uuid4().hex[:10]; n={'id':ident,'nombre':t+' '+ident[:5],'tipo':t}
-                if t in ('Generador','Proceso'): n['tiempo']=dict(tipo='Constante',a=5,b=0,c=0)
-                if t=='Proceso': n['capacidad']=1
+                if t in ('Generador','Proceso','Almacén'): n['tiempo']=dict(tipo='Constante',a=5,b=0,c=0)
+                if t in ('Proceso','Almacén'): n['capacidad']=1
                 if t=='Agrupación': n['tamano']=2
                 if t=='Asignación': n.update(atributo='Tipo',valor='Producto')
                 if t=='Registro': n.update(indicador='Unidades',medida='Conteo',atributo='')
@@ -79,11 +79,14 @@ def mostrar():
             n=next(n for n in m['nodos'] if n['id']==ident); k='red_prop'+rev+ident
             nombre=st.text_input('Nombre',n['nombre'],key=k+'n')
             st.write('Tipo:',n['tipo'])
-            cap=st.number_input('Recursos paralelos',1,100,n['capacidad'],key=k+'cap') if n['tipo']=='Proceso' else None
-            d=editar_dist(n['tiempo'],k) if n['tipo'] in ('Generador','Proceso') else None
+            cap=st.number_input('Capacidad en paquetes' if n['tipo']=='Almacén' else 'Recursos paralelos',1,100,n['capacidad'],key=k+'cap') if n['tipo'] in ('Proceso','Almacén') else None
+            if n['tipo']=='Almacén': st.info('La distribución define el tiempo de permanencia. Si no hay espacio, los paquetes esperan en una cola externa FIFO, sin bloquear la estación anterior.')
+            d=editar_dist(n['tiempo'],k) if n['tipo'] in ('Generador','Proceso','Almacén') else None
             tamano=st.number_input('Cantidad de paquetes por lote',2,100,n.get('tamano',2),key=k+'lote') if n['tipo']=='Agrupación' else None
-            atributo=valor_atributo=None
+            atributo=valor_atributo=operacion=None
             if n['tipo']=='Asignación':
+                operaciones=['Fijar','Incrementar']
+                operacion=st.selectbox('Operación',operaciones,index=operaciones.index(n.get('operacion','Fijar')),key=k+'operacion')
                 atributo=st.text_input('Nombre del atributo',n.get('atributo','Tipo'),max_chars=80,key=k+'atr')
                 valor_atributo=st.text_input('Valor (texto o JSON escalar)',json.dumps(n.get('valor','Producto'),ensure_ascii=False),key=k+'val')
             modo=operador=verdadero=falso=indicador=medida=None
@@ -119,7 +122,9 @@ def mostrar():
                         except ValueError: valor=valor_atributo
                         if not isinstance(valor,(str,int,float,bool)) or (isinstance(valor,float) and not math.isfinite(valor)): raise ValueError('Valor escalar inválido')
                         if modo=='Atributo' and verdadero is None: raise ValueError('Configure dos rutas primero')
+                        if operacion=='Incrementar' and type(valor) not in (int,float): raise ValueError('El incremento debe ser numérico')
                         n.update(atributo=atributo,valor=valor)
+                        if operacion is not None: n['operacion']=operacion
                     if modo is not None:
                         n.update(modo=modo)
                         if modo=='Atributo': n.update(operador=operador,verdadero=verdadero,falso=falso)
@@ -160,14 +165,19 @@ def mostrar():
         if st.session_state.red_config!=json.dumps(m,ensure_ascii=False,sort_keys=True): st.warning('Resultados del modelo anterior. Ejecute nuevamente para actualizarlos.')
         a,b,c=st.columns(3); a.metric('Llegadas',f"{d.Llegadas.mean():.2f}"); b.metric('Salidas',f"{d.Salidas.mean():.2f}"); c.metric('Pendientes',f"{d.Pendientes.mean():.2f}")
         st.bar_chart(d.set_index('Réplica')[['Salidas','Pendientes']]); st.dataframe(estadisticas(d),hide_index=True)
-        if not res['Estaciones'].empty: st.bar_chart(res['Estaciones'].groupby('Estación')['Utilización %'].mean())
+        if not res['Estaciones'].empty:
+            st.bar_chart(res['Estaciones'].groupby('Estación')['Utilización %'].mean())
+            ranking=res['Estaciones'].groupby('Estación',as_index=False).agg(Utilizacion=('Utilización %','mean'),Cola=('Cola media','mean'),Pico=('Cola máxima','mean')).sort_values(['Cola','Utilizacion'],ascending=False)
+            st.subheader('Diagnóstico de congestión')
+            st.dataframe(ranking,hide_index=True)
+            st.caption('Ordenado por cola media y utilización. Es una señal de congestión, no una prueba causal de cuello de botella.')
         with st.expander('Reproducción animada de la simulación',expanded=True):
             st.caption('Visualización del registro de eventos de una réplica real; no altera los resultados.')
             configuracion=json.loads(st.session_state.red_config)
             replica=st.selectbox('Réplica a reproducir',d['Réplica'].tolist(),key='replica_animacion')
             registro=res['Eventos'].loc[res['Eventos']['Réplica']==replica,['Tiempo min','Entidad','Nodo','Evento']]
-            if any(n['tipo'] in ('Agrupación','Separación','Sincronización') for n in configuracion['nodos']):
-                st.info('La reproducción de recursos para modelos con lotes se habilitará cuando el registro distinga paquetes y unidades. Consulte los eventos y la tabla Lotes.')
+            if any(n['tipo'] in ('Agrupación','Separación','Sincronización','Almacén') for n in configuracion['nodos']):
+                st.info('La reproducción de recursos para modelos con lotes o almacenes requiere una adaptación adicional. Consulte los eventos y la tabla Lotes.')
             elif len(registro)>40000:
                 st.warning('Esta réplica supera el límite de 40.000 eventos para la reproducción web. Reduzca el horizonte.')
             else:
