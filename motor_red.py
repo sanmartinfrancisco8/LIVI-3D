@@ -1,11 +1,11 @@
 """Motor de redes de eventos discretos. Rutas probabilísticas, FIFO y múltiples fuentes."""
-import heapq
+import heapq, json
 from collections import deque
 import numpy as np
 import pandas as pd
 from motor import Distribucion
 
-TIPOS=('Generador','Proceso','Decisión','Salida')
+TIPOS=('Generador','Proceso','Decisión','Salida','Agrupación','Separación','Sincronización','Asignación')
 def ejemplo():
     def d(a): return dict(tipo='Constante',a=a,b=0,c=0)
     return {'nombre':'Tres líneas industriales','horizonte':480,'replicas':10,'semilla':12345,'nodos':[
@@ -42,7 +42,10 @@ def validar(m):
         if t in ('Generador','Proceso'): Distribucion(**n['tiempo']).validar()
         if t=='Proceso' and (type(n['capacidad']) is not int or not 1<=n['capacidad']<=100): raise ValueError('Capacidad inválida')
         if t=='Salida' and out[k]: raise ValueError('Una salida no puede tener conexiones salientes')
-        if t in ('Generador','Proceso') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
+        if t in ('Generador','Proceso','Agrupación','Separación','Sincronización','Asignación') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
+        if t=='Agrupación' and (type(n.get('tamano')) is not int or not 2<=n['tamano']<=100): raise ValueError('Tamaño de lote inválido')
+        if t=='Sincronización' and len(rev[k])<2: raise ValueError('Sincronización requiere al menos dos orígenes distintos')
+        if t=='Asignación' and (not isinstance(n.get('atributo'),str) or not n['atributo'].strip() or len(n['atributo'])>80 or not isinstance(n.get('valor'),(str,int,float,bool)) or (isinstance(n['valor'],float) and not np.isfinite(n['valor']))): raise ValueError('Atributo o valor inválido')
         if t=='Decisión' and not out[k]: raise ValueError('Decisión sin rutas')
     def reach(start,adj):
         visited=set(start); stack=list(start)
@@ -58,33 +61,68 @@ def ejecutar(m):
     proc=[k for k,n in nodes.items() if n['tipo']=='Proceso']
     dist={k:Distribucion(**n['tiempo']) for k,n in nodes.items() if n['tipo'] in ('Generador','Proceso')}
     rutas={k:([b for b,w in v],np.array([w for b,w in v])/sum(w for b,w in v)) for k,v in out.items() if v}
-    res=[]; est=[]; ev=[]; ents=[]
+    res=[]; est=[]; ev=[]; ents=[]; grupos=[]
     for r,ss in enumerate(np.random.SeedSequence(m['semilla']).spawn(R),1):
         rng=np.random.default_rng(ss); agenda=[]; orden=0; info={}; q={k:deque() for k in proc}; ocup=dict.fromkeys(proc,0); aq=dict.fromkeys(proc,0.); ab=aq.copy(); mq=ocup.copy(); inicios=ocup.copy(); ultimo=0.; terminadas=0
+        buffers={k:deque() for k,n in nodes.items() if n['tipo']=='Agrupación'}
+        match={k:{a:deque() for a in nodes if any(b==k for b,w in out[a])} for k,n in nodes.items() if n['tipo']=='Sincronización'}
         def agenda_evento(t,tipo,k,e=0):
             nonlocal orden
             orden+=1; heapq.heappush(agenda,(t,0 if tipo=='fin' else 1,orden,tipo,k,e))
         def log(t,k,e,tipo):
             if len(ev)>=500000: raise ValueError('Límite de 500.000 eventos; reduzca el experimento')
             ev.append((r,t,e,nodes[k]['nombre'],tipo))
+        def log_paquete(t,k,paquete,tipo):
+            for e in paquete: log(t,k,e,tipo)
         def comenzar(t,k):
             while q[k] and ocup[k]<nodes[k]['capacidad']:
-                e,t0=q[k].popleft(); ocup[k]+=1; inicios[k]+=1; info[e]['espera']+=t-t0
-                log(t,k,e,'Inicio'); agenda_evento(t+dist[k].muestra(rng),'fin',k,e)
+                paquete,t0=q[k].popleft(); ocup[k]+=1; inicios[k]+=1
+                for e in paquete: info[e]['espera']+=t-t0
+                log_paquete(t,k,paquete,'Inicio'); agenda_evento(t+dist[k].muestra(rng),'fin',k,paquete)
         def siguiente(k):
             bs,ps=rutas[k]
             return bs[0] if len(bs)==1 else bs[int(rng.choice(len(bs),p=ps))]
-        def entrar(t,k,e):
+        def entrar(t,k,paquete,origen):
             nonlocal terminadas
-            for _ in range(200):
-                log(t,k,e,'Entrada')
-                tipo=nodes[k]['tipo']
+            pendientes=deque([(k,paquete,origen,0)])
+            while pendientes:
+                k,paquete,origen,saltos=pendientes.popleft()
+                if saltos>=200: raise ValueError('Ciclo instantáneo; revise las conexiones')
+                log_paquete(t,k,paquete,'Entrada')
+                tipo=nodes[k]['tipo']; n=nodes[k]
                 if tipo=='Salida':
-                    info[e]['salida']=t; info[e]['destino']=nodes[k]['nombre']; terminadas+=1; log(t,k,e,'Salida'); return
+                    for e in paquete:
+                        info[e]['salida']=t; info[e]['destino']=n['nombre']; terminadas+=1
+                    log_paquete(t,k,paquete,'Salida'); continue
                 if tipo=='Proceso':
-                    q[k].append((e,t)); comenzar(t,k); mq[k]=max(mq[k],len(q[k])); return
-                k=siguiente(k)
-            raise ValueError('Ciclo instantáneo de decisiones; revise las conexiones')
+                    q[k].append((paquete,t)); comenzar(t,k); mq[k]=max(mq[k],len(q[k])); continue
+                if tipo=='Asignación':
+                    for e in paquete: info[e]['atributos'][n['atributo']]=n['valor']
+                    log_paquete(t,k,paquete,'Asignación')
+                if tipo=='Agrupación':
+                    buffers[k].append((paquete,t))
+                    if len(buffers[k])<n['tamano']: continue
+                    lote=[buffers[k].popleft() for _ in range(n['tamano'])]
+                    paquete=tuple(e for p,t0 in lote for e in p)
+                    for p,t0 in lote:
+                        for e in p: info[e]['espera']+=t-t0
+                    grupos.append((r,t,n['nombre'],'Agrupación',len(paquete),json.dumps(paquete)))
+                    log_paquete(t,k,paquete,'Agrupación')
+                if tipo=='Sincronización':
+                    match[k][origen].append((paquete,t))
+                    if not all(match[k].values()): continue
+                    lote=[cola.popleft() for cola in match[k].values()]
+                    paquete=tuple(e for p,t0 in lote for e in p)
+                    for p,t0 in lote:
+                        for e in p: info[e]['espera']+=t-t0
+                    grupos.append((r,t,n['nombre'],'Sincronización',len(paquete),json.dumps(paquete)))
+                    log_paquete(t,k,paquete,'Sincronización')
+                if tipo=='Separación':
+                    grupos.append((r,t,n['nombre'],'Separación',len(paquete),json.dumps(paquete)))
+                    log_paquete(t,k,paquete,'Separación')
+                    for e in paquete: pendientes.append((siguiente(k),(e,),k,saltos+1))
+                    continue
+                pendientes.append((siguiente(k),paquete,k,saltos+1))
         for k in fuentes: agenda_evento(dist[k].muestra(rng),'llegada',k)
         pasos=0
         while agenda and agenda[0][0]<=H:
@@ -94,13 +132,13 @@ def ejecutar(m):
             for j in proc: aq[j]+=dt*len(q[j]); ab[j]+=dt*ocup[j]
             ultimo=t
             if tipo=='llegada':
-                e=len(info)+1; info[e]={'llegada':t,'salida':None,'destino':'Pendiente','espera':0.}; log(t,k,e,'Llegada'); agenda_evento(t+dist[k].muestra(rng),'llegada',k); entrar(t,siguiente(k),e)
+                e=len(info)+1; info[e]={'llegada':t,'salida':None,'destino':'Pendiente','espera':0.,'atributos':{}}; log(t,k,e,'Llegada'); agenda_evento(t+dist[k].muestra(rng),'llegada',k); entrar(t,siguiente(k),(e,),k)
             else:
-                ocup[k]-=1; log(t,k,e,'Fin'); comenzar(t,k); entrar(t,siguiente(k),e)
+                ocup[k]-=1; log_paquete(t,k,e,'Fin'); comenzar(t,k); entrar(t,siguiente(k),e,k)
         for k in proc:
             aq[k]+=(H-ultimo)*len(q[k]); ab[k]+=(H-ultimo)*ocup[k]
             est.append((r,nodes[k]['nombre'],100*ab[k]/(H*nodes[k]['capacidad']),aq[k]/H,mq[k],inicios[k]))
         fin=[d for d in info.values() if d['salida'] is not None]
-        for e,d in info.items(): ents.append((r,e,d['llegada'],d['salida'],d['destino'],d['espera'] if d['salida'] is not None else None,d['salida']-d['llegada'] if d['salida'] is not None else None))
+        for e,d in info.items(): ents.append((r,e,d['llegada'],d['salida'],d['destino'],d['espera'] if d['salida'] is not None else None,d['salida']-d['llegada'] if d['salida'] is not None else None,json.dumps(d['atributos'],ensure_ascii=False)))
         res.append((r,len(info),terminadas,len(info)-terminadas,np.mean([d['espera'] for d in fin]) if fin else np.nan,np.mean([d['salida']-d['llegada'] for d in fin]) if fin else np.nan,terminadas/(H/60)))
-    return {'Réplicas':pd.DataFrame(res,columns=['Réplica','Llegadas','Salidas','Pendientes','Espera media min','Ciclo medio min','Salidas por hora']),'Estaciones':pd.DataFrame(est,columns=['Réplica','Estación','Utilización %','Cola media','Cola máxima','Inicios']),'Eventos':pd.DataFrame(ev,columns=['Réplica','Tiempo min','Entidad','Nodo','Evento']),'Entidades':pd.DataFrame(ents,columns=['Réplica','Entidad','Llegada min','Salida min','Destino','Espera min','Ciclo min'])}
+    return {'Réplicas':pd.DataFrame(res,columns=['Réplica','Llegadas','Salidas','Pendientes','Espera media min','Ciclo medio min','Salidas por hora']),'Estaciones':pd.DataFrame(est,columns=['Réplica','Estación','Utilización %','Cola media','Cola máxima','Inicios']),'Eventos':pd.DataFrame(ev,columns=['Réplica','Tiempo min','Entidad','Nodo','Evento']),'Entidades':pd.DataFrame(ents,columns=['Réplica','Entidad','Llegada min','Salida min','Destino','Espera min','Ciclo min','Atributos JSON']), 'Lotes':pd.DataFrame(grupos,columns=['Réplica','Tiempo min','Nodo','Operación','Unidades originales','Entidades JSON'])}
