@@ -21,7 +21,7 @@ def diagrama(m):
 
 def mostrar():
     st.header('Modelador de redes industriales')
-    st.caption('v0.3.1 · múltiples generadores, procesos, decisiones y salidas')
+    st.caption('v0.3.2 · múltiples generadores, procesos, decisiones y salidas')
     if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
     def guardar(m):
         st.session_state.red=m; st.session_state.red_rev+=1
@@ -116,6 +116,19 @@ def mostrar():
         a,b,c=st.columns(3); a.metric('Llegadas',f"{d.Llegadas.mean():.2f}"); b.metric('Salidas',f"{d.Salidas.mean():.2f}"); c.metric('Pendientes',f"{d.Pendientes.mean():.2f}")
         st.bar_chart(d.set_index('Réplica')[['Salidas','Pendientes']]); st.dataframe(estadisticas(d),hide_index=True)
         if not res['Estaciones'].empty: st.bar_chart(res['Estaciones'].groupby('Estación')['Utilización %'].mean())
+        with st.expander('Reproducción animada de la simulación',expanded=True):
+            st.caption('Visualización del registro de eventos de una réplica real; no altera los resultados.')
+            configuracion=json.loads(st.session_state.red_config)
+            replica=st.selectbox('Réplica a reproducir',d['Réplica'].tolist(),key='replica_animacion')
+            registro=res['Eventos'].loc[res['Eventos']['Réplica']==replica,['Tiempo min','Entidad','Nodo','Evento']]
+            if len(registro)>40000:
+                st.warning('Esta réplica supera el límite de 40.000 eventos para la reproducción web. Reduzca el horizonte.')
+            else:
+                import hashlib
+                identificador=hashlib.sha256((st.session_state.red_config+str(replica)).encode()).hexdigest()
+                reproductor=components.declare_component('livi_reproductor',path=str(Path(__file__).parent/'reproductor'))
+                reproductor(model=configuracion,events=registro.values.tolist(),revision=identificador,key='reproductor_'+identificador,default=None)
+                st.caption('Verde: recurso ocupado; naranja: cola; azul: estación libre. Los puntos representan hasta 8 ocupados y 12 en espera; los contadores muestran los totales.')
         for k,v in res.items():
             with st.expander(k): st.dataframe(v.head(1000)); st.download_button('Exportar CSV',v.to_csv(index=False,sep=';',decimal=',').encode('utf-8-sig'),k+'.csv',key='red_csv'+k)
         if st.button('Preparar Excel de la red'):
