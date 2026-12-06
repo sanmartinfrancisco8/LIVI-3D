@@ -5,8 +5,8 @@ import streamlit as st
 from motor import Distribucion, Estacion, simular, estadisticas
 st.set_page_config(page_title='LIVI 3D | Ingeniería Industrial',layout='wide')
 st.title('LIVI 3D · Laboratorio de Ingeniería Virtual Industrial')
-st.caption('v0.1 | Simulación, estadística y ciencia de datos | Español')
-mod=st.sidebar.radio('Módulos',['Inicio','Simulación discreta','Estadística','Regresión lineal','Monte Carlo','Integración 3D'])
+st.caption('v0.2 | Simulación, estadística y ciencia de datos | Español')
+mod=st.sidebar.radio('Módulos',['Inicio','Modelador visual','Simulación discreta','Estadística','Regresión lineal','Monte Carlo','Integración 3D'])
 def dist(label,key,default):
     tipo=st.selectbox(label,['Constante','Exponencial','Uniforme','Triangular','Normal truncada'],index=1,key=key+'tipo')
     if tipo in ['Constante','Exponencial']: return Distribucion(tipo,st.number_input('Valor / media (min)',min_value=.01,value=float(default),key=key+'a'))
@@ -27,9 +27,12 @@ if mod=='Inicio':
     st.markdown('''### Plataforma modular de ingeniería industrial
 Cada módulo opera de forma independiente. Simule procesos, genere registros de eventos, analice los datos o importe sus propias bases.
 
-**Versión inicial:** flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
+**Versión 0.2:** editor visual serial, guardado y apertura JSON, capacidad nominal; además, flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
 
-**Pendiente:** editor gráfico libre, rutas ramificadas, integración física con Open Industry Project, optimización y persistencia de proyectos.''')
+**Pendiente:** arrastrar y soltar, rutas ramificadas, integración física con Open Industry Project, optimización y persistencia de proyectos.''')
+elif mod=='Modelador visual':
+    from modelador import mostrar
+    mostrar()
 elif mod=='Simulación discreta':
     st.header('Configuración del modelo'); n=st.slider('Número de estaciones en serie',1,6,3)
     with st.expander('Llegadas',expanded=True): llegada=dist('Distribución entre llegadas','lleg',8)
@@ -38,7 +41,7 @@ elif mod=='Simulación discreta':
         with st.expander(f'Estación {j+1}',expanded=j==0):
             nombre=st.text_input('Nombre',f'Estación {j+1}',key=f'n{j}'); cap=st.number_input('Recursos paralelos',1,100,2,key=f'cap{j}'); tiempo=dist('Distribución de procesamiento',f'd{j}',10); estaciones.append(Estacion(nombre,cap,tiempo))
     st.write('**Flujo:** Llegadas → '+' → '.join(s.nombre for s in estaciones)+' → Inspección → Salida / Reproceso')
-    c=st.columns(3); H=c[0].number_input('Horizonte (min)',1,10000,480); R=c[1].number_input('Réplicas',2,100,10); seed=c[2].number_input('Semilla',0,2147483647,12345); p=st.slider('Probabilidad de no conformidad (%)',0.,100.,5.)/100; maxr=st.slider('Máximo de reprocesos por entidad',0,5,1); conf=st.selectbox('Confianza',[.90,.95,.99],index=1)
+    c=st.columns(3); H=c[0].number_input('Horizonte (min)',1,10000,480); R=c[1].number_input('Réplicas',2,100,10); seed=c[2].number_input('Semilla',0,2147483647,12345); p=st.number_input('Probabilidad de no conformidad (%)',0.,100.,5.,step=.1)/100; maxr=st.slider('Máximo de reprocesos por entidad',0,5,1); conf=st.selectbox('Confianza',[.90,.95,.99],index=1)
     if st.button('Ejecutar simulación',type='primary'):
         try:
             with st.spinner('Ejecutando modelo...'): resultado=simular(llegada,estaciones,H,R,seed,p,maxr)
