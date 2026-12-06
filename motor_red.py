@@ -1,11 +1,12 @@
 """Motor de redes de eventos discretos. Rutas probabilísticas, FIFO y múltiples fuentes."""
-import heapq, json
+import heapq, json, operator
 from collections import deque
 import numpy as np
 import pandas as pd
 from motor import Distribucion
 
-TIPOS=('Generador','Proceso','Decisión','Salida','Agrupación','Separación','Sincronización','Asignación')
+TIPOS=('Generador','Proceso','Decisión','Salida','Agrupación','Separación','Sincronización','Asignación','Registro')
+OPS={'==':operator.eq,'!=':operator.ne,'>':operator.gt,'>=':operator.ge,'<':operator.lt,'<=':operator.le}
 def ejemplo():
     def d(a): return dict(tipo='Constante',a=a,b=0,c=0)
     return {'nombre':'Tres líneas industriales','horizonte':480,'replicas':10,'semilla':12345,'nodos':[
@@ -42,10 +43,17 @@ def validar(m):
         if t in ('Generador','Proceso'): Distribucion(**n['tiempo']).validar()
         if t=='Proceso' and (type(n['capacidad']) is not int or not 1<=n['capacidad']<=100): raise ValueError('Capacidad inválida')
         if t=='Salida' and out[k]: raise ValueError('Una salida no puede tener conexiones salientes')
-        if t in ('Generador','Proceso','Agrupación','Separación','Sincronización','Asignación') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
+        if t in ('Generador','Proceso','Agrupación','Separación','Sincronización','Asignación','Registro') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
         if t=='Agrupación' and (type(n.get('tamano')) is not int or not 2<=n['tamano']<=100): raise ValueError('Tamaño de lote inválido')
         if t=='Sincronización' and len(rev[k])<2: raise ValueError('Sincronización requiere al menos dos orígenes distintos')
         if t=='Asignación' and (not isinstance(n.get('atributo'),str) or not n['atributo'].strip() or len(n['atributo'])>80 or not isinstance(n.get('valor'),(str,int,float,bool)) or (isinstance(n['valor'],float) and not np.isfinite(n['valor']))): raise ValueError('Atributo o valor inválido')
+        if t=='Registro':
+            if not isinstance(n.get('indicador'),str) or not n['indicador'].strip() or len(n['indicador'])>80 or n.get('medida') not in ('Conteo','Ciclo acumulado','Espera acumulada','Atributo numérico'): raise ValueError('Registro inválido')
+            if n['medida']=='Atributo numérico' and (not isinstance(n.get('atributo'),str) or not n['atributo'].strip()): raise ValueError('Registro requiere atributo')
+        if t=='Decisión' and n.get('modo','Probabilidad') not in ('Probabilidad','Atributo'): raise ValueError('Modo de decisión inválido')
+        if t=='Decisión' and n.get('modo')=='Atributo':
+            destinos={b for b,w in out[k]}
+            if len(destinos)!=2 or {n.get('verdadero'),n.get('falso')}!=destinos or n.get('operador') not in OPS or not isinstance(n.get('atributo'),str) or not n['atributo'].strip() or not isinstance(n.get('valor'),(str,int,float,bool)) or (isinstance(n['valor'],float) and not np.isfinite(n['valor'])): raise ValueError('Decisión por atributo requiere dos rutas distintas, atributo, operador y valor')
         if t=='Decisión' and not out[k]: raise ValueError('Decisión sin rutas')
     def reach(start,adj):
         visited=set(start); stack=list(start)
@@ -61,7 +69,7 @@ def ejecutar(m):
     proc=[k for k,n in nodes.items() if n['tipo']=='Proceso']
     dist={k:Distribucion(**n['tiempo']) for k,n in nodes.items() if n['tipo'] in ('Generador','Proceso')}
     rutas={k:([b for b,w in v],np.array([w for b,w in v])/sum(w for b,w in v)) for k,v in out.items() if v}
-    res=[]; est=[]; ev=[]; ents=[]; grupos=[]
+    res=[]; est=[]; ev=[]; ents=[]; grupos=[]; registros=[]
     for r,ss in enumerate(np.random.SeedSequence(m['semilla']).spawn(R),1):
         rng=np.random.default_rng(ss); agenda=[]; orden=0; info={}; q={k:deque() for k in proc}; ocup=dict.fromkeys(proc,0); aq=dict.fromkeys(proc,0.); ab=aq.copy(); mq=ocup.copy(); inicios=ocup.copy(); ultimo=0.; terminadas=0
         buffers={k:deque() for k,n in nodes.items() if n['tipo']=='Agrupación'}
@@ -99,6 +107,22 @@ def ejecutar(m):
                 if tipo=='Asignación':
                     for e in paquete: info[e]['atributos'][n['atributo']]=n['valor']
                     log_paquete(t,k,paquete,'Asignación')
+                if tipo=='Registro':
+                    for e in paquete:
+                        u=info[e]; medida=n['medida']
+                        v=1 if medida=='Conteo' else t-u['llegada'] if medida=='Ciclo acumulado' else u['espera'] if medida=='Espera acumulada' else u['atributos'].get(n['atributo'])
+                        if isinstance(v,(int,float)) and not isinstance(v,bool) and np.isfinite(v): registros.append((r,t,e,n['nombre'],n['indicador'],medida,v))
+                        else: registros.append((r,t,e,n['nombre'],n['indicador'],medida,None))
+                    log_paquete(t,k,paquete,'Registro')
+                if tipo=='Decisión' and n.get('modo')=='Atributo':
+                    def cumple(e):
+                        attrs=info[e]['atributos']
+                        if n['atributo'] not in attrs: return False
+                        try: return bool(OPS[n['operador']](attrs[n['atributo']],n['valor']))
+                        except TypeError: return False
+                    # El paquete permanece unido: todos sus integrantes deben cumplir.
+                    destino=n['verdadero'] if all(cumple(e) for e in paquete) else n['falso']
+                    pendientes.append((destino,paquete,k,saltos+1)); continue
                 if tipo=='Agrupación':
                     buffers[k].append((paquete,t))
                     if len(buffers[k])<n['tamano']: continue
@@ -141,4 +165,4 @@ def ejecutar(m):
         fin=[d for d in info.values() if d['salida'] is not None]
         for e,d in info.items(): ents.append((r,e,d['llegada'],d['salida'],d['destino'],d['espera'] if d['salida'] is not None else None,d['salida']-d['llegada'] if d['salida'] is not None else None,json.dumps(d['atributos'],ensure_ascii=False)))
         res.append((r,len(info),terminadas,len(info)-terminadas,np.mean([d['espera'] for d in fin]) if fin else np.nan,np.mean([d['salida']-d['llegada'] for d in fin]) if fin else np.nan,terminadas/(H/60)))
-    return {'Réplicas':pd.DataFrame(res,columns=['Réplica','Llegadas','Salidas','Pendientes','Espera media min','Ciclo medio min','Salidas por hora']),'Estaciones':pd.DataFrame(est,columns=['Réplica','Estación','Utilización %','Cola media','Cola máxima','Inicios']),'Eventos':pd.DataFrame(ev,columns=['Réplica','Tiempo min','Entidad','Nodo','Evento']),'Entidades':pd.DataFrame(ents,columns=['Réplica','Entidad','Llegada min','Salida min','Destino','Espera min','Ciclo min','Atributos JSON']), 'Lotes':pd.DataFrame(grupos,columns=['Réplica','Tiempo min','Nodo','Operación','Unidades originales','Entidades JSON'])}
+    return {'Réplicas':pd.DataFrame(res,columns=['Réplica','Llegadas','Salidas','Pendientes','Espera media min','Ciclo medio min','Salidas por hora']),'Estaciones':pd.DataFrame(est,columns=['Réplica','Estación','Utilización %','Cola media','Cola máxima','Inicios']),'Eventos':pd.DataFrame(ev,columns=['Réplica','Tiempo min','Entidad','Nodo','Evento']),'Entidades':pd.DataFrame(ents,columns=['Réplica','Entidad','Llegada min','Salida min','Destino','Espera min','Ciclo min','Atributos JSON']), 'Lotes':pd.DataFrame(grupos,columns=['Réplica','Tiempo min','Nodo','Operación','Unidades originales','Entidades JSON']), 'Registros':pd.DataFrame(registros,columns=['Réplica','Tiempo min','Entidad','Nodo','Indicador','Medida','Valor'])}
