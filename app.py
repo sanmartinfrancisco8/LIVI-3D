@@ -5,7 +5,7 @@ import streamlit as st
 from motor import Distribucion, Estacion, simular, estadisticas
 st.set_page_config(page_title='LIVI 3D | Ingeniería Industrial',layout='wide')
 st.title('LIVI 3D · Laboratorio de Ingeniería Virtual Industrial')
-st.caption('v0.3.3 | Simulación, estadística y ciencia de datos | Español')
+st.caption('v0.3.4 | Simulación, estadística y ciencia de datos | Español')
 mod=st.sidebar.radio('Módulos',['Inicio','Modelador de redes','Modelador visual','Simulación discreta','Estadística','Regresión lineal','Monte Carlo','Integración 3D'])
 def dist(label,key,default):
     tipo=st.selectbox(label,['Constante','Exponencial','Uniforme','Triangular','Normal truncada'],index=1,key=key+'tipo')
@@ -27,7 +27,7 @@ if mod=='Inicio':
     st.markdown('''### Plataforma modular de ingeniería industrial
 Cada módulo opera de forma independiente. Simule procesos, genere registros de eventos, analice los datos o importe sus propias bases.
 
-**Versión 0.3.3:** agrupación, separación, sincronización FIFO y asignación de atributos; reproducción animada de eventos; lienzo interactivo con arrastre y conexiones; redes con múltiples fuentes, rutas probabilísticas y retornos; editor visual serial, guardado y apertura JSON, capacidad nominal; además, flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
+**Versión 0.3.4:** decisiones por atributos y registros personalizados; agrupación, separación, sincronización FIFO y asignación de atributos; reproducción animada de eventos; lienzo interactivo con arrastre y conexiones; redes con múltiples fuentes, rutas probabilísticas y retornos; editor visual serial, guardado y apertura JSON, capacidad nominal; además, flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
 
 **Pendiente:** animación de lotes, integración física con Open Industry Project, optimización y persistencia de proyectos.''')
 elif mod=='Modelador de redes':
@@ -48,10 +48,10 @@ elif mod=='Simulación discreta':
     if st.button('Ejecutar simulación',type='primary'):
         try:
             with st.spinner('Ejecutando modelo...'): resultado=simular(llegada,estaciones,H,R,seed,p,maxr)
-            st.session_state.resultado=resultado; st.session_state.config={'horizonte':H,'replicas':R,'semilla':seed,'llegadas':vars(llegada),'estaciones':[{'nombre':s.nombre,'capacidad':s.capacidad,'tiempo':vars(s.tiempo)} for s in estaciones],'probabilidad_no_conformidad':p,'max_reprocesos':maxr}
+            st.session_state.resultado=resultado; st.session_state.serial_resultado=resultado; st.session_state.serial_excel=None; st.session_state.serial_config={'horizonte':H,'replicas':R,'semilla':seed,'llegadas':vars(llegada),'estaciones':[{'nombre':s.nombre,'capacidad':s.capacidad,'tiempo':vars(s.tiempo)} for s in estaciones],'probabilidad_no_conformidad':p,'max_reprocesos':maxr}
         except ValueError as e: st.error(str(e))
-    if 'resultado' in st.session_state:
-        res=st.session_state.resultado; d=res['Réplicas']; st.caption('Última ejecución guardada en esta sesión. Si modifica parámetros, vuelva a ejecutar.'); st.json(st.session_state.config,expanded=False)
+    if 'serial_resultado' in st.session_state:
+        res=st.session_state.serial_resultado; d=res['Réplicas']; st.caption('Última ejecución guardada en esta sesión. Si modifica parámetros, vuelva a ejecutar.'); st.json(st.session_state.serial_config,expanded=False)
         c=st.columns(4)
         for cc,col in zip(c,['Llegadas','Conformes','Pendientes','Reprocesos']): cc.metric(col,f'{d[col].mean():.2f}')
         st.bar_chart(d.set_index('Réplica')[['Conformes','Rechazados','Pendientes']]); st.dataframe(estadisticas(d,conf)); st.bar_chart(res['Estaciones'].groupby('Estación')['Utilización %'].mean())
@@ -62,7 +62,7 @@ elif mod=='Simulación discreta':
             with pd.ExcelWriter(b,engine='openpyxl') as w:
                 for k,v in res.items():
                     if len(v)<=1048575: v.to_excel(w,sheet_name=k,index=False)
-                estadisticas(d,conf).to_excel(w,sheet_name='Estadística',index=False); pd.DataFrame([{'Configuración':json.dumps(st.session_state.config,ensure_ascii=False)}]).to_excel(w,sheet_name='Parámetros',index=False)
+                estadisticas(d,conf).to_excel(w,sheet_name='Estadística',index=False); pd.DataFrame([{'Configuración':json.dumps(st.session_state.serial_config,ensure_ascii=False)}]).to_excel(w,sheet_name='Parámetros',index=False)
             st.download_button('Exportar resultados a Excel',b.getvalue(),'LIVI_resultados.xlsx')
         st.caption('Sistema inicialmente vacío; no hay calentamiento. Espera y ciclo de entidades finalizadas.')
 elif mod=='Estadística':
