@@ -1,11 +1,11 @@
 """Motor de redes de eventos discretos. Rutas probabilísticas, FIFO y múltiples fuentes."""
-import heapq, json, operator
+import heapq, json, operator, math
 from collections import deque
 import numpy as np
 import pandas as pd
 from motor import Distribucion
 
-TIPOS=('Generador','Proceso','Decisión','Salida','Agrupación','Separación','Sincronización','Asignación','Registro')
+TIPOS=('Generador','Proceso','Decisión','Salida','Agrupación','Separación','Sincronización','Asignación','Registro','Almacén')
 OPS={'==':operator.eq,'!=':operator.ne,'>':operator.gt,'>=':operator.ge,'<':operator.lt,'<=':operator.le}
 def ejemplo():
     def d(a): return dict(tipo='Constante',a=a,b=0,c=0)
@@ -40,13 +40,15 @@ def validar(m):
     if not fuentes or not salidas: raise ValueError('Se requiere generador y salida')
     for k,n in nodes.items():
         t=n['tipo']
-        if t in ('Generador','Proceso'): Distribucion(**n['tiempo']).validar()
-        if t=='Proceso' and (type(n['capacidad']) is not int or not 1<=n['capacidad']<=100): raise ValueError('Capacidad inválida')
+        if t in ('Generador','Proceso','Almacén'): Distribucion(**n['tiempo']).validar()
+        if t in ('Proceso','Almacén') and (type(n['capacidad']) is not int or not 1<=n['capacidad']<=100): raise ValueError('Capacidad inválida')
         if t=='Salida' and out[k]: raise ValueError('Una salida no puede tener conexiones salientes')
-        if t in ('Generador','Proceso','Agrupación','Separación','Sincronización','Asignación','Registro') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
+        if t in ('Generador','Proceso','Agrupación','Separación','Sincronización','Asignación','Registro','Almacén') and len(out[k])!=1: raise ValueError(f"{n['nombre']}: requiere exactamente una conexión saliente; use Decisión para ramificar")
         if t=='Agrupación' and (type(n.get('tamano')) is not int or not 2<=n['tamano']<=100): raise ValueError('Tamaño de lote inválido')
         if t=='Sincronización' and len(rev[k])<2: raise ValueError('Sincronización requiere al menos dos orígenes distintos')
         if t=='Asignación' and (not isinstance(n.get('atributo'),str) or not n['atributo'].strip() or len(n['atributo'])>80 or not isinstance(n.get('valor'),(str,int,float,bool)) or (isinstance(n['valor'],float) and not np.isfinite(n['valor']))): raise ValueError('Atributo o valor inválido')
+        if t=='Asignación' and n.get('operacion','Fijar') not in ('Fijar','Incrementar'): raise ValueError('Operación inválida')
+        if t=='Asignación' and n.get('operacion')=='Incrementar' and (type(n['valor']) not in (int,float) or not math.isfinite(n['valor'])): raise ValueError('Incremento numérico requerido')
         if t=='Registro':
             if not isinstance(n.get('indicador'),str) or not n['indicador'].strip() or len(n['indicador'])>80 or n.get('medida') not in ('Conteo','Ciclo acumulado','Espera acumulada','Atributo numérico'): raise ValueError('Registro inválido')
             if n['medida']=='Atributo numérico' and (not isinstance(n.get('atributo'),str) or not n['atributo'].strip()): raise ValueError('Registro requiere atributo')
@@ -66,8 +68,8 @@ def validar(m):
 
 def ejecutar(m):
     nodes,out,fuentes=validar(m); H=m['horizonte']; R=m['replicas']
-    proc=[k for k,n in nodes.items() if n['tipo']=='Proceso']
-    dist={k:Distribucion(**n['tiempo']) for k,n in nodes.items() if n['tipo'] in ('Generador','Proceso')}
+    proc=[k for k,n in nodes.items() if n['tipo'] in ('Proceso','Almacén')]
+    dist={k:Distribucion(**n['tiempo']) for k,n in nodes.items() if n['tipo'] in ('Generador','Proceso','Almacén')}
     rutas={k:([b for b,w in v],np.array([w for b,w in v])/sum(w for b,w in v)) for k,v in out.items() if v}
     res=[]; est=[]; ev=[]; ents=[]; grupos=[]; registros=[]
     for r,ss in enumerate(np.random.SeedSequence(m['semilla']).spawn(R),1):
@@ -102,10 +104,17 @@ def ejecutar(m):
                     for e in paquete:
                         info[e]['salida']=t; info[e]['destino']=n['nombre']; terminadas+=1
                     log_paquete(t,k,paquete,'Salida'); continue
-                if tipo=='Proceso':
+                if tipo in ('Proceso','Almacén'):
                     q[k].append((paquete,t)); comenzar(t,k); mq[k]=max(mq[k],len(q[k])); continue
                 if tipo=='Asignación':
-                    for e in paquete: info[e]['atributos'][n['atributo']]=n['valor']
+                    for e in paquete:
+                        attrs=info[e]['atributos']; anterior=attrs.get(n['atributo'],0)
+                        if n.get('operacion')=='Incrementar':
+                            if type(anterior) not in (int,float): raise ValueError('No se puede incrementar un atributo no numérico')
+                            nuevo=anterior+n['valor']
+                            if not math.isfinite(nuevo): raise ValueError('Contador fuera de rango')
+                            attrs[n['atributo']]=nuevo
+                        else: attrs[n['atributo']]=n['valor']
                     log_paquete(t,k,paquete,'Asignación')
                 if tipo=='Registro':
                     for e in paquete:
