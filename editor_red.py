@@ -13,7 +13,7 @@ def diagrama(m):
     for n in m['nodos']:
         etiqueta=json.dumps(n['nombre']+'\\n'+n['tipo'],ensure_ascii=False)
         forma='diamond' if n['tipo']=='Decisión' else 'box'
-        lineas.append(f"{ids[n['id']]} [label={etiqueta},shape={forma},fillcolor=\"{colores[n['tipo']]}\"];")
+        lineas.append(f"{ids[n['id']]} [label={etiqueta},shape={forma},fillcolor=\"{colores.get(n['tipo'],'#e8dff4')}\"];")
     for e in m['aristas']:
         if e['origen'] in ids and e['destino'] in ids:
             lineas.append(f"{ids[e['origen']]} -> {ids[e['destino']]} [label=\"{float(e['peso']):g}\"];")
@@ -21,7 +21,7 @@ def diagrama(m):
 
 def mostrar():
     st.header('Modelador de redes industriales')
-    st.caption('v0.3.2 · múltiples generadores, procesos, decisiones y salidas')
+    st.caption('v0.3.3 · biblioteca ampliada: lotes, sincronización y atributos')
     if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
     def guardar(m):
         st.session_state.red=m; st.session_state.red_rev+=1
@@ -67,6 +67,8 @@ def mostrar():
                 ident=uuid.uuid4().hex[:10]; n={'id':ident,'nombre':t+' '+ident[:5],'tipo':t}
                 if t in ('Generador','Proceso'): n['tiempo']=dict(tipo='Constante',a=5,b=0,c=0)
                 if t=='Proceso': n['capacidad']=1
+                if t=='Agrupación': n['tamano']=2
+                if t=='Asignación': n.update(atributo='Tipo',valor='Producto')
                 m['nodos'].append(n); guardar(m); st.rerun()
             ids=[n['id'] for n in m['nodos']]; nombres={n['id']:n['nombre'] for n in m['nodos']}
             ident=st.selectbox('Seleccionar componente',ids,format_func=lambda i:nombres[i],key='red_sel'+rev)
@@ -78,10 +80,24 @@ def mostrar():
             st.write('Tipo:',n['tipo'])
             cap=st.number_input('Recursos paralelos',1,100,n['capacidad'],key=k+'cap') if n['tipo']=='Proceso' else None
             d=editar_dist(n['tiempo'],k) if n['tipo'] in ('Generador','Proceso') else None
+            tamano=st.number_input('Cantidad de paquetes por lote',2,100,n.get('tamano',2),key=k+'lote') if n['tipo']=='Agrupación' else None
+            atributo=valor_atributo=None
+            if n['tipo']=='Asignación':
+                atributo=st.text_input('Nombre del atributo',n.get('atributo','Tipo'),max_chars=80,key=k+'atr')
+                valor_atributo=st.text_input('Valor (texto o JSON escalar)',json.dumps(n.get('valor','Producto'),ensure_ascii=False),key=k+'val')
+            if n['tipo']=='Separación': st.info('Libera todas las unidades originales del paquete como entidades individuales.')
+            if n['tipo']=='Sincronización': st.info('Espera un paquete FIFO por cada conexión entrante y los combina. No duplica unidades.')
             if st.button('Aplicar propiedades',key='red_aplicar'):
                 try:
                     if not nombre.strip() or any(x['id']!=ident and x['nombre']==nombre for x in m['nodos']): raise ValueError('Nombre vacío o duplicado')
                     if d is not None: Distribucion(**d).validar()
+                    if atributo is not None:
+                        if not atributo.strip(): raise ValueError('Atributo vacío')
+                        try: valor=json.loads(valor_atributo)
+                        except ValueError: valor=valor_atributo
+                        if not isinstance(valor,(str,int,float,bool)) or (isinstance(valor,float) and not math.isfinite(valor)): raise ValueError('Valor escalar inválido')
+                        n.update(atributo=atributo,valor=valor)
+                    if tamano is not None: n['tamano']=tamano
                     n['nombre']=nombre
                     if d is not None: n['tiempo']=d
                     if cap is not None: n['capacidad']=cap
@@ -121,7 +137,9 @@ def mostrar():
             configuracion=json.loads(st.session_state.red_config)
             replica=st.selectbox('Réplica a reproducir',d['Réplica'].tolist(),key='replica_animacion')
             registro=res['Eventos'].loc[res['Eventos']['Réplica']==replica,['Tiempo min','Entidad','Nodo','Evento']]
-            if len(registro)>40000:
+            if any(n['tipo'] in ('Agrupación','Separación','Sincronización') for n in configuracion['nodos']):
+                st.info('La reproducción de recursos para modelos con lotes se habilitará cuando el registro distinga paquetes y unidades. Consulte los eventos y la tabla Lotes.')
+            elif len(registro)>40000:
                 st.warning('Esta réplica supera el límite de 40.000 eventos para la reproducción web. Reduzca el horizonte.')
             else:
                 import hashlib
@@ -139,4 +157,4 @@ def mostrar():
                 pd.DataFrame([{'Configuración':st.session_state.red_config}]).to_excel(w,sheet_name='Parámetros',index=False)
             st.session_state.red_excel=b.getvalue()
         if 'red_excel' in st.session_state: st.download_button('Descargar Excel',st.session_state.red_excel,'LIVI_red.xlsx')
-        st.caption('Sistema vacío al inicio; las esperas y ciclos se calculan sobre entidades terminadas. Los retornos probabilísticos no tienen máximo individual en esta versión.')
+        st.caption('Sistema vacío al inicio. Llegadas y salidas cuentan unidades originales; utilización, inicios y colas de procesos cuentan paquetes. Espera y ciclo corresponden a unidades terminadas. Los retornos probabilísticos no tienen máximo individual.')
