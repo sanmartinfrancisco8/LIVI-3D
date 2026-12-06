@@ -11,5 +11,5 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
-      - run: python -m compileall app.py motor.py test_motor.py
-      - run: python -m unittest -v test_motor
+      - run: python -m compileall app.py motor.py modelador.py motor_red.py editor_red.py test_motor.py test_red.py
+      - run: python -m unittest discover -v
