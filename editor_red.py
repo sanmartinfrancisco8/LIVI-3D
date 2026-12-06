@@ -21,7 +21,7 @@ def diagrama(m):
 
 def mostrar():
     st.header('Modelador de redes industriales')
-    st.caption('v0.3.3 · biblioteca ampliada: lotes, sincronización y atributos')
+    st.caption('v0.3.4 · decisiones condicionadas e indicadores personalizados')
     if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
     def guardar(m):
         st.session_state.red=m; st.session_state.red_rev+=1
@@ -69,6 +69,7 @@ def mostrar():
                 if t=='Proceso': n['capacidad']=1
                 if t=='Agrupación': n['tamano']=2
                 if t=='Asignación': n.update(atributo='Tipo',valor='Producto')
+                if t=='Registro': n.update(indicador='Unidades',medida='Conteo',atributo='')
                 m['nodos'].append(n); guardar(m); st.rerun()
             ids=[n['id'] for n in m['nodos']]; nombres={n['id']:n['nombre'] for n in m['nodos']}
             ident=st.selectbox('Seleccionar componente',ids,format_func=lambda i:nombres[i],key='red_sel'+rev)
@@ -85,18 +86,46 @@ def mostrar():
             if n['tipo']=='Asignación':
                 atributo=st.text_input('Nombre del atributo',n.get('atributo','Tipo'),max_chars=80,key=k+'atr')
                 valor_atributo=st.text_input('Valor (texto o JSON escalar)',json.dumps(n.get('valor','Producto'),ensure_ascii=False),key=k+'val')
+            modo=operador=verdadero=falso=indicador=medida=None
+            if n['tipo']=='Decisión':
+                modos=['Probabilidad','Atributo']
+                modo=st.selectbox('Regla de decisión',modos,index=modos.index(n.get('modo','Probabilidad')),key=k+'modo')
+                if modo=='Atributo':
+                    atributo=st.text_input('Atributo a evaluar',n.get('atributo','Prioridad'),key=k+'da')
+                    ops=['==','!=','>','>=','<','<=']
+                    operador=st.selectbox('Operador',ops,index=ops.index(n.get('operador','==')),key=k+'op')
+                    valor_atributo=st.text_input('Valor de comparación (JSON escalar o texto)',json.dumps(n.get('valor',1),ensure_ascii=False),key=k+'dv')
+                    destinos=[x['destino'] for x in m['aristas'] if x['origen']==ident]
+                    if len(destinos)==2:
+                        etiquetas={x['id']:x['nombre'] for x in m['nodos']}
+                        verdadero=st.selectbox('Destino si cumple',destinos,index=destinos.index(n['verdadero']) if n.get('verdadero') in destinos else 0,format_func=lambda i:etiquetas[i],key=k+'true')
+                        falso=next(x for x in destinos if x!=verdadero)
+                        st.caption('Destino si no cumple: '+etiquetas[falso])
+                    else: st.warning('Cree exactamente dos conexiones salientes antes de guardar esta regla.')
+            if n['tipo']=='Registro':
+                indicador=st.text_input('Nombre del indicador',n.get('indicador','Unidades'),max_chars=80,key=k+'ind')
+                medidas=['Conteo','Ciclo acumulado','Espera acumulada','Atributo numérico']
+                medida=st.selectbox('Medida',medidas,index=medidas.index(n.get('medida','Conteo')),key=k+'med')
+                if medida=='Atributo numérico': atributo=st.text_input('Atributo numérico',n.get('atributo','Costo'),key=k+'ra')
             if n['tipo']=='Separación': st.info('Libera todas las unidades originales del paquete como entidades individuales.')
             if n['tipo']=='Sincronización': st.info('Espera un paquete FIFO por cada conexión entrante y los combina. No duplica unidades.')
             if st.button('Aplicar propiedades',key='red_aplicar'):
                 try:
                     if not nombre.strip() or any(x['id']!=ident and x['nombre']==nombre for x in m['nodos']): raise ValueError('Nombre vacío o duplicado')
                     if d is not None: Distribucion(**d).validar()
-                    if atributo is not None:
+                    if atributo is not None and n['tipo']!='Registro':
                         if not atributo.strip(): raise ValueError('Atributo vacío')
                         try: valor=json.loads(valor_atributo)
                         except ValueError: valor=valor_atributo
                         if not isinstance(valor,(str,int,float,bool)) or (isinstance(valor,float) and not math.isfinite(valor)): raise ValueError('Valor escalar inválido')
+                        if modo=='Atributo' and verdadero is None: raise ValueError('Configure dos rutas primero')
                         n.update(atributo=atributo,valor=valor)
+                    if modo is not None:
+                        n.update(modo=modo)
+                        if modo=='Atributo': n.update(operador=operador,verdadero=verdadero,falso=falso)
+                    if indicador is not None:
+                        if not indicador.strip() or (medida=='Atributo numérico' and not atributo.strip()): raise ValueError('Indicador o atributo vacío')
+                        n.update(indicador=indicador,medida=medida,atributo=atributo or '')
                     if tamano is not None: n['tamano']=tamano
                     n['nombre']=nombre
                     if d is not None: n['tiempo']=d
@@ -111,7 +140,7 @@ def mostrar():
             else:
                 m['aristas']=[e for e in m['aristas'] if (e['origen'],e['destino'])!=(origen,destino)]+[dict(origen=origen,destino=destino,peso=peso)]; guardar(m); st.rerun()
         if m['aristas']:
-            st.dataframe(pd.DataFrame([{'Origen':nombres[e['origen']],'Destino':nombres[e['destino']],'Peso':e['peso'],'Probabilidad %':100*e['peso']/sum(x['peso'] for x in m['aristas'] if x['origen']==e['origen'])} for e in m['aristas']]),hide_index=True)
+            st.dataframe(pd.DataFrame([{'Origen':nombres[e['origen']],'Destino':nombres[e['destino']],'Peso':e['peso'],'Regla': ('Cumple' if e['destino']==next(n for n in m['nodos'] if n['id']==e['origen']).get('verdadero') else 'No cumple') if next(n for n in m['nodos'] if n['id']==e['origen']).get('modo')=='Atributo' else f"{100*e['peso']/sum(x['peso'] for x in m['aristas'] if x['origen']==e['origen']):.2f}%"} for e in m['aristas']]),hide_index=True)
             j=st.selectbox('Conexión a eliminar',range(len(m['aristas'])),format_func=lambda i:nombres[m['aristas'][i]['origen']]+' → '+nombres[m['aristas'][i]['destino']],key='red_del'+rev)
             if st.button('Eliminar conexión'): m['aristas'].pop(j); guardar(m); st.rerun()
     with tab3:
@@ -147,6 +176,12 @@ def mostrar():
                 reproductor=components.declare_component('livi_reproductor',path=str(Path(__file__).parent/'reproductor'))
                 reproductor(model=configuracion,events=registro.values.tolist(),revision=identificador,key='reproductor_'+identificador,default=None)
                 st.caption('Verde: recurso ocupado; naranja: cola; azul: estación libre. Los puntos representan hasta 8 ocupados y 12 en espera; los contadores muestran los totales.')
+        if 'Registros' in res and not res['Registros'].empty:
+            st.subheader('Indicadores personalizados')
+            reg=res['Registros']
+            resumen=reg.groupby(['Réplica','Nodo','Indicador','Medida'],dropna=False)['Valor'].agg(Observaciones='size',Validas='count',Media='mean',Total=lambda x:x.sum(min_count=1)).reset_index()
+            st.dataframe(resumen,hide_index=True)
+            st.caption('Cada visita registra una observación por unidad original; los valores ausentes no se imputan. El total de conteos incluye visitas repetidas.')
         for k,v in res.items():
             with st.expander(k): st.dataframe(v.head(1000)); st.download_button('Exportar CSV',v.to_csv(index=False,sep=';',decimal=',').encode('utf-8-sig'),k+'.csv',key='red_csv'+k)
         if st.button('Preparar Excel de la red'):
