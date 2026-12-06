@@ -21,7 +21,7 @@ def diagrama(m):
 
 def mostrar():
     st.header('Modelador de redes industriales')
-    st.caption('v0.3 inicial · múltiples generadores, procesos, decisiones y salidas')
+    st.caption('v0.3.1 · múltiples generadores, procesos, decisiones y salidas')
     if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
     def guardar(m):
         st.session_state.red=m; st.session_state.red_rev+=1
@@ -34,7 +34,29 @@ def mostrar():
         try:
             nuevo=json.loads(f.getvalue()); validar(nuevo); guardar(nuevo); st.rerun()
         except (ValueError,KeyError,TypeError,OverflowError,AttributeError) as e: st.error(str(e))
-    st.graphviz_chart(diagrama(m))
+    st.subheader('Lienzo interactivo')
+    st.caption('Mueva los nodos o conecte origen y destino con el ratón. Pulse Aplicar al modelo antes de simular.')
+    from pathlib import Path
+    import math
+    import streamlit.components.v1 as components
+    lienzo=components.declare_component('livi_lienzo',path=str(Path(__file__).parent/'lienzo'))
+    valor=lienzo(nodes=m['nodos'],edges=m['aristas'],positions=m.get('posiciones',{}),revision=rev,key='livi_lienzo_'+rev,default=None)
+    if isinstance(valor,dict) and valor.get('revision')==rev:
+        try:
+            ids={n['id'] for n in m['nodos']}
+            posiciones=valor['positions']; aristas=valor['edges']
+            if set(posiciones)!=ids or len(aristas)>200: raise ValueError('Cambios fuera de rango')
+            for p in posiciones.values():
+                if not all(isinstance(p[k],(int,float)) and math.isfinite(p[k]) for k in ('x','y')): raise ValueError('Posición inválida')
+            vistos=set()
+            for e in aristas:
+                par=(e['origen'],e['destino'])
+                if par[0] not in ids or par[1] not in ids or par[0]==par[1] or par in vistos or not 0<e['peso']<=100000: raise ValueError('Conexión inválida')
+                vistos.add(par)
+            m['posiciones']=posiciones; m['aristas']=aristas; guardar(m); st.rerun()
+        except (ValueError,KeyError,TypeError) as e: st.error(str(e))
+    with st.expander('Vista automática del flujo'):
+        st.graphviz_chart(diagrama(m))
     st.caption('Las etiquetas de las conexiones representan pesos relativos, no porcentajes necesariamente.')
     tab1,tab2,tab3=st.tabs(['Componentes','Conexiones','Experimento'])
     with tab1:
@@ -49,7 +71,7 @@ def mostrar():
             ids=[n['id'] for n in m['nodos']]; nombres={n['id']:n['nombre'] for n in m['nodos']}
             ident=st.selectbox('Seleccionar componente',ids,format_func=lambda i:nombres[i],key='red_sel'+rev)
             if st.button('Eliminar componente',disabled=len(ids)<=2):
-                m['nodos']=[n for n in m['nodos'] if n['id']!=ident]; m['aristas']=[e for e in m['aristas'] if ident not in (e['origen'],e['destino'])]; guardar(m); st.rerun()
+                m.get('posiciones',{}).pop(ident,None); m['nodos']=[n for n in m['nodos'] if n['id']!=ident]; m['aristas']=[e for e in m['aristas'] if ident not in (e['origen'],e['destino'])]; guardar(m); st.rerun()
         with b:
             n=next(n for n in m['nodos'] if n['id']==ident); k='red_prop'+rev+ident
             nombre=st.text_input('Nombre',n['nombre'],key=k+'n')
