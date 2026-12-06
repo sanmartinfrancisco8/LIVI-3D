@@ -5,7 +5,7 @@ import streamlit as st
 from motor import Distribucion, Estacion, simular, estadisticas
 st.set_page_config(page_title='LIVI 3D | Ingeniería Industrial',layout='wide')
 st.title('LIVI 3D · Laboratorio de Ingeniería Virtual Industrial')
-st.caption('v0.3 | Simulación, estadística y ciencia de datos | Español')
+st.caption('v0.3.1 | Simulación, estadística y ciencia de datos | Español')
 mod=st.sidebar.radio('Módulos',['Inicio','Modelador de redes','Modelador visual','Simulación discreta','Estadística','Regresión lineal','Monte Carlo','Integración 3D'])
 def dist(label,key,default):
     tipo=st.selectbox(label,['Constante','Exponencial','Uniforme','Triangular','Normal truncada'],index=1,key=key+'tipo')
@@ -27,9 +27,9 @@ if mod=='Inicio':
     st.markdown('''### Plataforma modular de ingeniería industrial
 Cada módulo opera de forma independiente. Simule procesos, genere registros de eventos, analice los datos o importe sus propias bases.
 
-**Versión 0.3:** redes con múltiples fuentes, rutas probabilísticas y retornos; editor visual serial, guardado y apertura JSON, capacidad nominal; además, flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
+**Versión 0.3.1:** lienzo interactivo con arrastre y conexiones; redes con múltiples fuentes, rutas probabilísticas y retornos; editor visual serial, guardado y apertura JSON, capacidad nominal; además, flujo serial FIFO, recursos paralelos por estación, reproceso hacia la primera estación, réplicas, intervalos de confianza, estadística descriptiva, regresión y Monte Carlo.
 
-**Pendiente:** arrastrar y soltar, agrupación y sincronización, integración física con Open Industry Project, optimización y persistencia de proyectos.''')
+**Pendiente:** agrupación y sincronización, integración física con Open Industry Project, optimización y persistencia de proyectos.''')
 elif mod=='Modelador de redes':
     from editor_red import mostrar
     mostrar()
