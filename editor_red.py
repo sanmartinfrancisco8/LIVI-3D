@@ -1,0 +1,107 @@
+"""Interfaz de edición de redes y experimentación."""
+import json, io, uuid
+import pandas as pd
+import streamlit as st
+from motor_red import ejemplo, validar, ejecutar, TIPOS
+from motor import estadisticas, Distribucion
+from modelador import editar_dist
+
+def diagrama(m):
+    ids={n['id']:f'n{i}' for i,n in enumerate(m['nodos'])}
+    colores={'Generador':'#d9eee1','Proceso':'#dceaf5','Decisión':'#fff0ce','Salida':'#d9eee1'}
+    lineas=['digraph G {','rankdir=LR; graph [bgcolor="transparent"]; node [style="filled,rounded",fontname="Arial"];']
+    for n in m['nodos']:
+        etiqueta=json.dumps(n['nombre']+'\\n'+n['tipo'],ensure_ascii=False)
+        forma='diamond' if n['tipo']=='Decisión' else 'box'
+        lineas.append(f"{ids[n['id']]} [label={etiqueta},shape={forma},fillcolor=\"{colores[n['tipo']]}\"];")
+    for e in m['aristas']:
+        if e['origen'] in ids and e['destino'] in ids:
+            lineas.append(f"{ids[e['origen']]} -> {ids[e['destino']]} [label=\"{float(e['peso']):g}\"];")
+    return '\n'.join(lineas+['}'])
+
+def mostrar():
+    st.header('Modelador de redes industriales')
+    st.caption('v0.3 inicial · múltiples generadores, procesos, decisiones y salidas')
+    if 'red' not in st.session_state: st.session_state.red=ejemplo(); st.session_state.red_rev=0
+    def guardar(m):
+        st.session_state.red=m; st.session_state.red_rev+=1
+    m=st.session_state.red; rev=str(st.session_state.red_rev)
+    a,b,c=st.columns(3)
+    if a.button('Ejemplo: tres líneas'): guardar(ejemplo()); st.rerun()
+    b.download_button('Guardar red JSON',json.dumps(m,ensure_ascii=False,indent=2),'red_livi.json','application/json')
+    f=c.file_uploader('Abrir red JSON',type=['json'],key='red_upload')
+    if f and c.button('Importar red'):
+        try:
+            nuevo=json.loads(f.getvalue()); validar(nuevo); guardar(nuevo); st.rerun()
+        except (ValueError,KeyError,TypeError,OverflowError,AttributeError) as e: st.error(str(e))
+    st.graphviz_chart(diagrama(m))
+    st.caption('Las etiquetas de las conexiones representan pesos relativos, no porcentajes necesariamente.')
+    tab1,tab2,tab3=st.tabs(['Componentes','Conexiones','Experimento'])
+    with tab1:
+        a,b=st.columns([1,2])
+        with a:
+            t=st.selectbox('Tipo de nuevo componente',TIPOS,key='red_tipo')
+            if st.button('Añadir componente',disabled=len(m['nodos'])>=40):
+                ident=uuid.uuid4().hex[:10]; n={'id':ident,'nombre':t+' '+ident[:5],'tipo':t}
+                if t in ('Generador','Proceso'): n['tiempo']=dict(tipo='Constante',a=5,b=0,c=0)
+                if t=='Proceso': n['capacidad']=1
+                m['nodos'].append(n); guardar(m); st.rerun()
+            ids=[n['id'] for n in m['nodos']]; nombres={n['id']:n['nombre'] for n in m['nodos']}
+            ident=st.selectbox('Seleccionar componente',ids,format_func=lambda i:nombres[i],key='red_sel'+rev)
+            if st.button('Eliminar componente',disabled=len(ids)<=2):
+                m['nodos']=[n for n in m['nodos'] if n['id']!=ident]; m['aristas']=[e for e in m['aristas'] if ident not in (e['origen'],e['destino'])]; guardar(m); st.rerun()
+        with b:
+            n=next(n for n in m['nodos'] if n['id']==ident); k='red_prop'+rev+ident
+            nombre=st.text_input('Nombre',n['nombre'],key=k+'n')
+            st.write('Tipo:',n['tipo'])
+            cap=st.number_input('Recursos paralelos',1,100,n['capacidad'],key=k+'cap') if n['tipo']=='Proceso' else None
+            d=editar_dist(n['tiempo'],k) if n['tipo'] in ('Generador','Proceso') else None
+            if st.button('Aplicar propiedades',key='red_aplicar'):
+                try:
+                    if not nombre.strip() or any(x['id']!=ident and x['nombre']==nombre for x in m['nodos']): raise ValueError('Nombre vacío o duplicado')
+                    if d is not None: Distribucion(**d).validar()
+                    n['nombre']=nombre
+                    if d is not None: n['tiempo']=d
+                    if cap is not None: n['capacidad']=cap
+                    guardar(m); st.rerun()
+                except ValueError as e: st.error(str(e))
+    with tab2:
+        ids=[n['id'] for n in m['nodos']]; nombres={n['id']:n['nombre'] for n in m['nodos']}
+        a,b,c=st.columns(3); origen=a.selectbox('Origen',ids,format_func=lambda i:nombres[i],key='red_or'+rev); destino=b.selectbox('Destino',[i for i in ids if i!=origen],format_func=lambda i:nombres[i],key='red_de'+rev+origen); peso=c.number_input('Peso relativo',.01,100000.,1.,key='red_peso')
+        if st.button('Crear o actualizar conexión'):
+            if len(m['aristas'])>=200 and not any(e['origen']==origen and e['destino']==destino for e in m['aristas']): st.error('Límite de conexiones')
+            else:
+                m['aristas']=[e for e in m['aristas'] if (e['origen'],e['destino'])!=(origen,destino)]+[dict(origen=origen,destino=destino,peso=peso)]; guardar(m); st.rerun()
+        if m['aristas']:
+            st.dataframe(pd.DataFrame([{'Origen':nombres[e['origen']],'Destino':nombres[e['destino']],'Peso':e['peso'],'Probabilidad %':100*e['peso']/sum(x['peso'] for x in m['aristas'] if x['origen']==e['origen'])} for e in m['aristas']]),hide_index=True)
+            j=st.selectbox('Conexión a eliminar',range(len(m['aristas'])),format_func=lambda i:nombres[m['aristas'][i]['origen']]+' → '+nombres[m['aristas'][i]['destino']],key='red_del'+rev)
+            if st.button('Eliminar conexión'): m['aristas'].pop(j); guardar(m); st.rerun()
+    with tab3:
+        with st.form('red_general'+rev):
+            nombre=st.text_input('Nombre del modelo',m.get('nombre','Red industrial')); a,b,c=st.columns(3)
+            H=a.number_input('Horizonte (min)',1,10000,m['horizonte']); R=b.number_input('Réplicas',2,100,m['replicas']); S=c.number_input('Semilla',0,2147483647,m['semilla'])
+            if st.form_submit_button('Guardar experimento'): m.update(nombre=nombre,horizonte=H,replicas=R,semilla=S); guardar(m); st.rerun()
+        try: validar(m); valido=True; st.success('Red válida para ejecutar.')
+        except (ValueError,KeyError,TypeError) as e: valido=False; st.warning(str(e))
+        if st.button('Ejecutar red',type='primary',disabled=not valido):
+            try:
+                with st.spinner('Simulando red...'): res=ejecutar(m)
+                st.session_state.red_resultado=res; st.session_state.red_config=json.dumps(m,ensure_ascii=False,sort_keys=True); st.session_state.resultado=res; st.session_state.config=json.loads(st.session_state.red_config); st.session_state.pop('red_excel',None)
+            except ValueError as e: st.error(str(e))
+    if 'red_resultado' in st.session_state:
+        res=st.session_state.red_resultado; d=res['Réplicas']; st.subheader('Resultados de la red')
+        if st.session_state.red_config!=json.dumps(m,ensure_ascii=False,sort_keys=True): st.warning('Resultados del modelo anterior. Ejecute nuevamente para actualizarlos.')
+        a,b,c=st.columns(3); a.metric('Llegadas',f"{d.Llegadas.mean():.2f}"); b.metric('Salidas',f"{d.Salidas.mean():.2f}"); c.metric('Pendientes',f"{d.Pendientes.mean():.2f}")
+        st.bar_chart(d.set_index('Réplica')[['Salidas','Pendientes']]); st.dataframe(estadisticas(d),hide_index=True)
+        if not res['Estaciones'].empty: st.bar_chart(res['Estaciones'].groupby('Estación')['Utilización %'].mean())
+        for k,v in res.items():
+            with st.expander(k): st.dataframe(v.head(1000)); st.download_button('Exportar CSV',v.to_csv(index=False,sep=';',decimal=',').encode('utf-8-sig'),k+'.csv',key='red_csv'+k)
+        if st.button('Preparar Excel de la red'):
+            b=io.BytesIO()
+            with pd.ExcelWriter(b,engine='openpyxl') as w:
+                for k,v in res.items(): v.to_excel(w,sheet_name=k,index=False)
+                estadisticas(d).to_excel(w,sheet_name='Estadística',index=False)
+                pd.DataFrame([{'Configuración':st.session_state.red_config}]).to_excel(w,sheet_name='Parámetros',index=False)
+            st.session_state.red_excel=b.getvalue()
+        if 'red_excel' in st.session_state: st.download_button('Descargar Excel',st.session_state.red_excel,'LIVI_red.xlsx')
+        st.caption('Sistema vacío al inicio; las esperas y ciclos se calculan sobre entidades terminadas. Los retornos probabilísticos no tienen máximo individual en esta versión.')
